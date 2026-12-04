@@ -791,7 +791,7 @@ var PartsCore = (function () {
       if (s.body) {
         // 体の部位は見るだけ（鍵付き）。書き戻しでは使わない
         var b = info.body.own[name];
-        layers.push({ name: LAYER.bodyPrefix + name, kind: 'body', part: null, image: b ? copyImage(b) : blank(w, h), visible: !s.hidden, editable: false });
+        layers.push({ name: LAYER.bodyPrefix + name, kind: 'body', part: null, image: b ? copyImage(b) : blank(w, h), visible: true, editable: false });
         return;
       }
       // 部位ごとに 1 枚: 隠れた所の上に見えている所を重ねる（見えている所が優先）。1 枚の形では <部位>.png をそのまま。
@@ -1227,9 +1227,8 @@ var PartsCore = (function () {
   /**
    * 体に付ける物の部位と体の部位を、立ち姿の重ね順（奥 → 手前）に並べる。
    * z: "back" = 体の一番奥、"front" = 一番手前、{ after: 体の部位 } = その部位のすぐ手前。同じ所に入る部位は order の順。
-   * json の bodyOver の体の部位は、付ける物より手前（一番上）に出す。bodyHide の体の部位は、付けている間は描かない部位で、
-   * 一番上に置いて隠しておく（目のしるしで出して見比べられる）。
-   * 返す: [{ body: true|false, name, hidden }]
+   * json の bodyOver の体の部位は、付ける物より手前（一番上）に出す。
+   * 返す: [{ body: true|false, name }]
    */
   function stackWithBody(info) {
     var z = {};
@@ -1243,17 +1242,11 @@ var PartsCore = (function () {
       });
     };
     var all = info.body ? info.body.order : [];
-    var listed = function (key) {
-      return (Array.isArray(info.json[key]) ? info.json[key] : []).filter(function (n) {
-        return all.indexOf(n) >= 0;
-      });
-    };
-    var hide = listed('bodyHide');
-    var overParts = listed('bodyOver').filter(function (n) {
-      return hide.indexOf(n) < 0;
+    var overParts = (Array.isArray(info.json.bodyOver) ? info.json.bodyOver : []).filter(function (n) {
+      return all.indexOf(n) >= 0;
     });
     var body = all.filter(function (n) {
-      return hide.indexOf(n) < 0 && overParts.indexOf(n) < 0;
+      return overParts.indexOf(n) < 0;
     });
     // 同じ骨（root と tip が同じ）の体の部位は 1 つの塊（頭と、頭に付く耳・目・眉）。{ after: 頭 } は塊の最後のすぐ手前に入る
     var bone = {};
@@ -1279,9 +1272,6 @@ var PartsCore = (function () {
     // "front" と、z の無い・体に無い部位を指す物は一番手前
     push(function (v) {
       return v !== 'back' && !(v && typeof v === 'object' && body.indexOf(v.after) >= 0);
-    });
-    hide.forEach(function (n) {
-      out.push({ body: true, name: n, hidden: true });
     });
     overParts.forEach(function (n) {
       out.push({ body: true, name: n });
