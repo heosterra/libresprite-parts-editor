@@ -21,7 +21,9 @@ var PartsCore = (function () {
     guidePrefix: 'guide:', // ガイドのレイヤー: guide:<部位>
     map: 'map', // map.png のレイヤー
     jointPrefix: 'joint:', // 絵の上の関節（joints-drawn.json）のレイヤー: joint:<関節>
+    bodyPrefix: 'body:', // 体に付ける物（髪・服）のフォルダで、体の部位を見るだけのレイヤー: body:<部位>
   };
+  var OVERLAY_FILE = 'layers.json'; // 体に付ける物（髪・服）の部位の一覧（heosterra の <向き>-parts/<slot>/<名前>/）
   var DRAWN_FILE = 'joints-drawn.json'; // 絵の上の関節の位置（heosterra の animate が使う）
   var DRAWN_RING_ALPHA = 110; // 関節の点の上下左右の、見つけやすくするための薄い印の不透明度（書き戻しでは読まない）
   var GUIDE_ALPHA = 170; // ガイドの線の不透明度（下の絵が透けて見えるように）
@@ -747,7 +749,7 @@ var PartsCore = (function () {
    * 読み込んだ部位から、レイヤーの並び（下 = 奥から上 = 手前）を作る。
    * 並び: map → guide:<部位>（order の順）→ <部位>（order の順、奥 → 手前）→ joint:<関節>（joints-drawn.json があるとき。その並びの順）。
    * ガイドと map は部位の画素の下に置き、部位の絵に被らないようにする。関節は動かすので、部位の絵の上に置く。
-   * 返す各要素: { name, image, visible, editable, kind: 'part'|'map'|'guide'|'joint', part }
+   * 返す各要素: { name, image, visible, editable, kind: 'part'|'map'|'guide'|'joint'|'body', part }
    */
   function buildLayers(info, files) {
     var order = info.order;
@@ -779,7 +781,19 @@ var PartsCore = (function () {
         editable: false,
       });
     });
-    order.forEach(function (name) {
+    var stack = info.body
+      ? stackWithBody(info)
+      : order.map(function (name) {
+          return { body: false, name: name };
+        });
+    stack.forEach(function (s) {
+      var name = s.name;
+      if (s.body) {
+        // 体の部位は見るだけ（鍵付き）。書き戻しでは使わない
+        var b = info.body.own[name];
+        layers.push({ name: LAYER.bodyPrefix + name, kind: 'body', part: null, image: b ? copyImage(b) : blank(w, h), visible: true, editable: false });
+        return;
+      }
       // 部位ごとに 1 枚: 隠れた所の上に見えている所を重ねる（見えている所が優先）。1 枚の形では <部位>.png をそのまま。
       // 画素は新しく作る（直したときに、読み込んだ元の画素が変わらないように）
       var image = one ? (files.own[name] ? copyImage(files.own[name]) : blank(w, h)) : composePart(own[name], hidden[name], w, h);
@@ -1159,11 +1173,13 @@ var PartsCore = (function () {
     return out;
   }
 
-  /** フォルダのファイルの一覧から json の名前を決める（parts.json があればそれ、無ければ .json が 1 つだけのとき） */
+  /** フォルダのファイルの一覧から json の名前を決める（parts.json、layers.json の順。どちらも無ければ、関節のほかの .json が 1 つだけのとき） */
   function pickJson(names) {
     if (names.indexOf('parts.json') >= 0) return 'parts.json';
+    // 体に付ける物（髪・服）のフォルダ: layers.json（parts.json と同じ parts・order を持つ）
+    if (names.indexOf(OVERLAY_FILE) >= 0) return OVERLAY_FILE;
     var js = names.filter(function (n) {
-      return /\.json$/i.test(n);
+      return /\.json$/i.test(n) && n !== DRAWN_FILE;
     });
     if (js.length === 1) return js[0];
     if (!js.length) throw new Error('no .json in the folder');
@@ -1174,6 +1190,83 @@ var PartsCore = (function () {
     if (!dir) return name;
     var sep = dir.indexOf('\\') >= 0 && dir.indexOf('/') < 0 ? '\\' : '/';
     return dir.replace(/[\\/]+$/, '') + sep + name;
+  }
+
+  /** 1 つ上のフォルダ */
+  function parentDir(dir) {
+    return dir.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]*$/, '');
+  }
+
+  /**
+   * 体に付ける物（json に slot がある）のフォルダでは、体の部位（2 つ上のフォルダの parts.json と <部位>.png）も読み、
+   * 見るだけのレイヤー（body:<部位>）にする。info.body = { order, own }。体のフォルダが読めなければ、体は出さない
+   */
+  function loadBody(io, bodyDir, info) {
+    return io
+      .list(bodyDir)
+      .then(function (names) {
+        if (names.indexOf('parts.json') < 0) return;
+        return io.readText(joinPath(bodyDir, 'parts.json')).then(function (text) {
+          var read = readPartsJson(text);
+          var body = { order: read.order, parts: read.json.parts, own: {}, dir: bodyDir };
+          return Promise.all(
+            body.order.map(function (name) {
+              if (names.indexOf(name + '.png') < 0) return null;
+              return io.read(joinPath(bodyDir, name + '.png')).then(function (bytes) {
+                body.own[name] = decodePng(bytes);
+              });
+            })
+          ).then(function () {
+            info.body = body;
+          });
+        });
+      })
+      .catch(function () {});
+  }
+
+  /**
+   * 体に付ける物の部位と体の部位を、立ち姿の重ね順（奥 → 手前）に並べる。
+   * z: "back" = 体の一番奥、"front" = 一番手前、{ after: 体の部位 } = その部位のすぐ手前。同じ所に入る部位は order の順。
+   * 返す: [{ body: true|false, name }]
+   */
+  function stackWithBody(info) {
+    var z = {};
+    (info.json.parts || []).forEach(function (p) {
+      z[p.name] = p.z;
+    });
+    var out = [];
+    var push = function (test) {
+      info.order.forEach(function (name) {
+        if (test(z[name])) out.push({ body: false, name: name });
+      });
+    };
+    var body = info.body ? info.body.order : [];
+    // 同じ骨（root と tip が同じ）の体の部位は 1 つの塊（頭と、頭に付く耳・目・眉）。{ after: 頭 } は塊の最後のすぐ手前に入る
+    var bone = {};
+    ((info.body && info.body.parts) || []).forEach(function (p) {
+      bone[p.name] = p.root + '>' + p.tip;
+    });
+    var lastOf = {};
+    body.forEach(function (b, i) {
+      body.forEach(function (a) {
+        if (bone[a] && bone[a] === bone[b]) lastOf[a] = i;
+      });
+      if (lastOf[b] === undefined) lastOf[b] = i;
+    });
+    push(function (v) {
+      return v === 'back';
+    });
+    body.forEach(function (b, i) {
+      out.push({ body: true, name: b });
+      push(function (v) {
+        return v && typeof v === 'object' && lastOf[v.after] === i;
+      });
+    });
+    // "front" と、z の無い・体に無い部位を指す物は一番手前
+    push(function (v) {
+      return v !== 'back' && !(v && typeof v === 'object' && body.indexOf(v.after) >= 0);
+    });
+    return out;
   }
 
   /**
@@ -1234,6 +1327,7 @@ var PartsCore = (function () {
                 info.drawn = readDrawnJson(text);
               })
             );
+          if (info.json.slot) jobs.push(loadBody(io, parentDir(parentDir(dir)), info));
           return Promise.all(jobs);
         });
       })
@@ -1478,7 +1572,7 @@ var PartsApp = (function (core) {
     });
   }
 
-  /** 種類ごとにレイヤーの表示を切り替える（kind: 'guide' | 'map' | 'joint'） */
+  /** 種類ごとにレイヤーの表示を切り替える（kind: 'guide' | 'map' | 'joint' | 'body'） */
   function toggle(kind) {
     var spr = app.activeSprite;
     if (!spr) return null;
@@ -1490,6 +1584,7 @@ var PartsApp = (function (core) {
       if (kind === 'guide' && name.indexOf(core.LAYER.guidePrefix) === 0) targets.push(l);
       else if (kind === 'map' && name === core.LAYER.map) targets.push(l);
       else if (kind === 'joint' && name.indexOf(core.LAYER.jointPrefix) === 0) targets.push(l);
+      else if (kind === 'body' && name.indexOf(core.LAYER.bodyPrefix) === 0) targets.push(l);
     }
     if (!targets.length) return null;
     var show = !targets.some(function (l) {
@@ -1573,6 +1668,7 @@ var PartsApp = (function (core) {
     dialog.addButton('Guides', 'guide');
     dialog.addButton('Map', 'map');
     dialog.addButton('Joints', 'joint');
+    dialog.addButton('Body', 'body');
     dialog.addBreak();
     dialog.addLabel('', 'status');
     if (hasFs()) {
@@ -1605,10 +1701,10 @@ var PartsApp = (function (core) {
       run('Saving', function () {
         return save(d, status);
       });
-    } else if (e === 'guide_click' || e === 'map_click' || e === 'joint_click') {
+    } else if (e === 'guide_click' || e === 'map_click' || e === 'joint_click' || e === 'body_click') {
       var kind = e.replace(/_click$/, '');
       var shown = toggle(kind);
-      var label = { guide: 'Guide', map: 'Map', joint: 'Joint' }[kind];
+      var label = { guide: 'Guide', map: 'Map', joint: 'Joint', body: 'Body' }[kind];
       status(shown === null ? 'No ' + label.toLowerCase() + ' layers in the active sprite' : label + ' layers ' + (shown ? 'shown' : 'hidden'));
     } else if (/_close$/.test(e)) {
       // 窓の閉じるボタン（新しい版は parts_editor_close。1.3 は窓に id が無い）
