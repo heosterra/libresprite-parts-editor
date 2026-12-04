@@ -88,6 +88,17 @@ test('付ける物: 同じ所に入る部位は order の順。体に無い部�
   assert.deepEqual(stack(opened), ['body:arm-l', 'body:torso', 'back', 'bangs', 'body:head', 'body:eyes', 'ribbon']);
 });
 
+test('付ける物: bodyOver の体の部位は一番上に出し、bodyHide の体の部位は一番上で隠しておく', async () => {
+  const { hairDir } = fixture();
+  const file = join(hairDir, 'layers.json');
+  const json = JSON.parse(readFileSync(file, 'utf8'));
+  writeFileSync(file, JSON.stringify({ ...json, bodyOver: ['eyes'], bodyHide: ['arm-l', 'nothing'] }));
+  const opened = await openFolder(hairDir);
+  assert.deepEqual(stack(opened), ['back', 'body:torso', 'body:head', 'bangs', 'ribbon', 'body:arm-l', 'body:eyes']);
+  const vis = Object.fromEntries(opened.layers.filter((l) => l.kind === 'body').map((l) => [l.name, l.visible]));
+  assert.deepEqual(vis, { 'body:torso': true, 'body:head': true, 'body:arm-l': false, 'body:eyes': true });
+});
+
 test('付ける物: 直した部位だけを書き戻す。体のフォルダのファイルは変わらない', async () => {
   const { dir, hairDir } = fixture();
   const bodyBefore = snapshot(dir);
